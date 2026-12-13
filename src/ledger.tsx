@@ -32,8 +32,30 @@ type Expense = {
   createdAt: number
   updatedAt: number
 }
-type State = { me: Member; members: Member[]; expenses: Expense[]; settings: { rate: number } }
+type Transfer = {
+  id: string
+  date: string
+  fromId: string
+  toId: string
+  currency: 'JPY' | 'TWD'
+  amount: number
+  rate: number
+  amountTwd: number
+  note: string
+  createdBy: string
+  updatedBy: string
+  createdAt: number
+  updatedAt: number
+}
+type State = {
+  me: Member
+  members: Member[]
+  expenses: Expense[]
+  transfers?: Transfer[]
+  settings: { rate: number }
+}
 type Draft = {
+  kind: 'expense' | 'transfer'
   id?: string
   date: string
   title: string
@@ -43,6 +65,8 @@ type Draft = {
   payerId: string
   shares: string[]
   note: string
+  fromId: string
+  toId: string
 }
 
 const CATS = [
@@ -88,7 +112,7 @@ async function api<T>(path: string, init?: { method?: string; body?: unknown; to
 }
 
 /** 由花費算出每個人該收或該付多少，再配成最少的轉帳筆數。 */
-function settlement(members: Member[], expenses: Expense[]) {
+function settlement(members: Member[], expenses: Expense[], payments: Transfer[] = []) {
   const bal = new Map<string, number>()
   members.filter((m) => m.active).forEach((m) => bal.set(m.id, 0))
   for (const e of expenses) {
@@ -97,6 +121,11 @@ function settlement(members: Member[], expenses: Expense[]) {
     const share = e.amountTwd / people.length
     bal.set(e.payerId, (bal.get(e.payerId) ?? 0) + e.amountTwd)
     for (const p of people) bal.set(p, (bal.get(p) ?? 0) - share)
+  }
+  // 已經先給的錢：付的人少欠一點、收的人少收一點
+  for (const t of payments) {
+    if (bal.has(t.fromId)) bal.set(t.fromId, (bal.get(t.fromId) ?? 0) + t.amountTwd)
+    if (bal.has(t.toId)) bal.set(t.toId, (bal.get(t.toId) ?? 0) - t.amountTwd)
   }
   const debtors = [...bal.entries()].filter(([, v]) => v < -1).map(([id, v]) => ({ id, v: -v }))
   const creditors = [...bal.entries()].filter(([, v]) => v > 1).map(([id, v]) => ({ id, v }))
@@ -121,11 +150,13 @@ function TransferDetail({
   to,
   names,
   expenses,
+  transfers,
 }: {
   from: string
   to: string
   names: Record<string, string>
   expenses: Expense[]
+  transfers: Transfer[]
 }) {
   const share = (e: Expense) => e.amountTwd / e.shares.length
   const toForFrom = expenses.filter((e) => e.payerId === to && e.shares.includes(from))
@@ -133,6 +164,11 @@ function TransferDetail({
   const sumTo = toForFrom.reduce((n, e) => n + share(e), 0)
   const sumFrom = fromForTo.reduce((n, e) => n + share(e), 0)
   const diff = Math.round(sumTo - sumFrom)
+  const paidFromTo = transfers.filter((t) => t.fromId === from && t.toId === to)
+  const paidToFrom = transfers.filter((t) => t.fromId === to && t.toId === from)
+  const paidOut = Math.round(paidFromTo.reduce((n, t) => n + t.amountTwd, 0))
+  const paidIn = Math.round(paidToFrom.reduce((n, t) => n + t.amountTwd, 0))
+  const remain = diff - paidOut + paidIn
 
   const rows = (list: Expense[], whoPays: string) =>
     list.length ? (
@@ -172,12 +208,37 @@ function TransferDetail({
         <b>{twd(sumFrom)}</b>
       </div>
 
+      {paidFromTo.length + paidToFrom.length > 0 && (
+        <>
+          <div className="lg-dhead">已經先給的錢</div>
+          {[...paidFromTo, ...paidToFrom].map((t) => (
+            <div key={t.id} className="lg-drow">
+              <span className="lg-ddate">{t.date.slice(5)}</span>
+              <span className="lg-dname">
+                <b>
+                  {names[t.fromId] ?? '？'} → {names[t.toId] ?? '？'}
+                </b>
+                <span>先給</span>
+              </span>
+              <span className="lg-damt">{twd(t.amountTwd)}</span>
+            </div>
+          ))}
+          <div className="lg-dsum">
+            <span>小計</span>
+            <b>{twd(paidOut - paidIn)}</b>
+          </div>
+        </>
+      )}
+
       <div className="lg-dnet">
         <span>
-          這兩人單獨對帳：
-          {diff >= 0 ? `${names[from]} 給 ${names[to]}` : `${names[to]} 給 ${names[from]}`}
+          {remain === 0
+            ? '這兩人的帳已經結清'
+            : `這兩人單獨對帳：${
+                remain > 0 ? `${names[from]} 給 ${names[to]}` : `${names[to]} 給 ${names[from]}`
+              }`}
         </span>
-        <b>{twd(Math.abs(diff))}</b>
+        <b>{twd(Math.abs(remain))}</b>
       </div>
 
     </div>
@@ -185,7 +246,7 @@ function TransferDetail({
 }
 
 /** 只算「這兩個人之間」誰欠誰，完全不透過第三人對沖。 */
-function pairTransfers(members: Member[], expenses: Expense[]) {
+function pairTransfers(members: Member[], expenses: Expense[], transfers: Transfer[] = []) {
   const act = members.filter((m) => m.active)
   const out: { from: string; to: string; amount: number }[] = []
   for (let i = 0; i < act.length; i++) {
@@ -197,6 +258,11 @@ function pairTransfers(members: Member[], expenses: Expense[]) {
         const share = e.amountTwd / e.shares.length
         if (e.payerId === b && e.shares.includes(a)) ab += share
         if (e.payerId === a && e.shares.includes(b)) ab -= share
+      }
+      // a 已經把錢給 b：a 欠 b 的部分減少
+      for (const t of transfers) {
+        if (t.fromId === a && t.toId === b) ab -= t.amountTwd
+        if (t.fromId === b && t.toId === a) ab += t.amountTwd
       }
       const v = Math.round(ab)
       if (v >= 1) out.push({ from: a, to: b, amount: v })
@@ -311,6 +377,11 @@ function EditSheet({
   const [d, setD] = useState<Draft>(draft)
   const set = (patch: Partial<Draft>) => setD((prev) => ({ ...prev, ...patch }))
   const amount = Number(d.amount) || 0
+  const active = members.filter((m) => m.active)
+  const isTransfer = d.kind === 'transfer'
+  const canSave = isTransfer
+    ? Boolean(d.fromId) && Boolean(d.toId) && d.fromId !== d.toId && amount > 0
+    : Boolean(d.title) && amount > 0
 
   return (
     <div className="lg-sheetwrap" role="dialog" aria-modal="true">
@@ -319,38 +390,99 @@ function EditSheet({
           <button type="button" className="lg-text" onClick={onClose}>
             取消
           </button>
-          <b>{d.id ? '修改這筆' : '新增花費'}</b>
-          <button type="button" className="lg-text lg-strong" disabled={!d.title || amount <= 0} onClick={() => onSave(d)}>
+          <b>{d.id ? (isTransfer ? '修改這筆還款' : '修改這筆') : isTransfer ? '新增還款' : '新增花費'}</b>
+          <button type="button" className="lg-text lg-strong" disabled={!canSave} onClick={() => onSave(d)}>
             儲存
           </button>
         </div>
 
-        <label className="lg-field">
-          <span>項目</span>
-          <input value={d.title} onChange={(e) => set({ title: e.target.value })} placeholder="例如：柳川鰻魚飯" />
-        </label>
+        {!d.id && (
+          <div className="lg-kindswitch">
+            <button type="button" className={!isTransfer ? 'on' : ''} onClick={() => set({ kind: 'expense' })}>
+              花費
+            </button>
+            <button type="button" className={isTransfer ? 'on' : ''} onClick={() => set({ kind: 'transfer' })}>
+              還款
+            </button>
+          </div>
+        )}
 
-        <div className="lg-row">
-          <label className="lg-field">
-            <span>日期</span>
-            <input type="date" value={d.date} onChange={(e) => set({ date: e.target.value })} />
-          </label>
-          <label className="lg-field">
-            <span>分類</span>
-            <div className="lg-chips">
-              {CATS.map((c) => (
-                <button
-                  key={c.key}
-                  type="button"
-                  className={`lg-chip ${c.cls}${d.category === c.key ? ' on' : ''}`}
-                  onClick={() => set({ category: c.key })}
-                >
-                  {c.key}
-                </button>
-              ))}
+        {isTransfer ? (
+          <>
+            <p className="lg-sub">
+              有人先把自己的分攤額給墊款方，就記在這裡；不會算進花費，只會從結算的「誰該給誰」扣掉。
+            </p>
+
+            <label className="lg-field">
+              <span>誰給的</span>
+              <div className="lg-chips">
+                {active.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className={`lg-chip${d.fromId === m.id ? ' on' : ''}`}
+                    onClick={() => set({ fromId: m.id, toId: d.toId === m.id ? '' : d.toId })}
+                  >
+                    {m.name}
+                    {m.id === me.id ? '（我）' : ''}
+                  </button>
+                ))}
+              </div>
+            </label>
+
+            <label className="lg-field">
+              <span>給誰</span>
+              <div className="lg-chips">
+                {active
+                  .filter((m) => m.id !== d.fromId)
+                  .map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className={`lg-chip${d.toId === m.id ? ' on' : ''}`}
+                      onClick={() => set({ toId: m.id })}
+                    >
+                      {m.name}
+                    </button>
+                  ))}
+              </div>
+            </label>
+
+            <label className="lg-field">
+              <span>日期</span>
+              <input type="date" value={d.date} onChange={(e) => set({ date: e.target.value })} />
+            </label>
+          </>
+        ) : (
+          <>
+            <label className="lg-field">
+              <span>項目</span>
+              <input value={d.title} onChange={(e) => set({ title: e.target.value })} placeholder="例如：柳川鰻魚飯" />
+            </label>
+
+            <div className="lg-row">
+              <label className="lg-field">
+                <span>日期</span>
+                <input type="date" value={d.date} onChange={(e) => set({ date: e.target.value })} />
+              </label>
+              <label className="lg-field">
+                <span>分類</span>
+                <div className="lg-chips">
+                  {CATS.map((c) => (
+                    <button
+                      key={c.key}
+                      type="button"
+                      className={`lg-chip ${c.cls}${d.category === c.key ? ' on' : ''}`}
+                      onClick={() => set({ category: c.key })}
+                    >
+                      {c.key}
+                    </button>
+                  ))}
+                </div>
+              </label>
             </div>
-          </label>
-        </div>
+          </>
+        )}
 
         <label className="lg-field">
           <span>金額</span>
@@ -372,51 +504,53 @@ function EditSheet({
           </div>
         </label>
 
-        <label className="lg-field">
-          <span>誰付的</span>
-          <div className="lg-chips">
-            {members
-              .filter((m) => m.active)
-              .map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  className={`lg-chip${d.payerId === m.id ? ' on' : ''}`}
-                  onClick={() => set({ payerId: m.id })}
-                >
-                  {m.name}
-                  {m.id === me.id ? '（我）' : ''}
-                </button>
-              ))}
-          </div>
-        </label>
+        {!isTransfer && (
+          <>
+            <label className="lg-field">
+              <span>誰付的</span>
+              <div className="lg-chips">
+                {active.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className={`lg-chip${d.payerId === m.id ? ' on' : ''}`}
+                    onClick={() => set({ payerId: m.id })}
+                  >
+                    {m.name}
+                    {m.id === me.id ? '（我）' : ''}
+                  </button>
+                ))}
+              </div>
+            </label>
 
-        <label className="lg-field">
-          <span>誰分這筆</span>
-          <div className="lg-chips">
-            {members
-              .filter((m) => m.active)
-              .map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  className={`lg-chip${d.shares.includes(m.id) ? ' on' : ''}`}
-                  onClick={() =>
-                    set({
-                      shares: d.shares.includes(m.id)
-                        ? d.shares.filter((s) => s !== m.id)
-                        : [...d.shares, m.id],
-                    })
-                  }
-                >
-                  {m.name}
-                </button>
-              ))}
-          </div>
-          <span className="lg-sub">
-            {d.shares.length ? `每人 ${twd((amount * (d.currency === 'JPY' ? rate : 1)) / d.shares.length)}` : '至少選一個人'}
-          </span>
-        </label>
+            <label className="lg-field">
+              <span>誰分這筆</span>
+              <div className="lg-chips">
+                {active.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className={`lg-chip${d.shares.includes(m.id) ? ' on' : ''}`}
+                    onClick={() =>
+                      set({
+                        shares: d.shares.includes(m.id)
+                          ? d.shares.filter((s) => s !== m.id)
+                          : [...d.shares, m.id],
+                      })
+                    }
+                  >
+                    {m.name}
+                  </button>
+                ))}
+              </div>
+              <span className="lg-sub">
+                {d.shares.length
+                  ? `每人 ${twd((amount * (d.currency === 'JPY' ? rate : 1)) / d.shares.length)}`
+                  : '至少選一個人'}
+              </span>
+            </label>
+          </>
+        )}
 
         <label className="lg-field">
           <span>備註</span>
@@ -448,28 +582,45 @@ function LedgerInner({ me, state, onRefresh, onLogout }: { me: Member; state: St
     setNames(map)
   }, [state.members])
 
+  const payments = state.transfers ?? []
   const totalTwd = state.expenses.reduce((n, e) => n + e.amountTwd, 0)
-  const { bal, transfers } = useMemo(() => settlement(state.members, state.expenses), [state])
-  const pairs = useMemo(() => pairTransfers(state.members, state.expenses), [state])
+  const { bal, transfers } = useMemo(
+    () => settlement(state.members, state.expenses, payments),
+    [state.members, state.expenses, payments],
+  )
+  const pairs = useMemo(
+    () => pairTransfers(state.members, state.expenses, payments),
+    [state.members, state.expenses, payments],
+  )
 
   const token = localStorage.getItem(TOKEN_KEY) ?? ''
+  const today = new Date().toISOString().slice(0, 10)
 
   const save = async (d: Draft) => {
     setBusy(true)
     setErr('')
-    const body = {
+    const base = {
       date: d.date,
-      title: d.title,
-      category: d.category,
       currency: d.currency,
       amount: Number(d.amount),
-      payerId: d.payerId,
-      shares: d.shares,
       note: d.note,
     }
     try {
-      if (d.id) await api(`/api/expenses/${d.id}`, { method: 'PATCH', body, token })
-      else await api('/api/expenses', { method: 'POST', body, token })
+      if (d.kind === 'transfer') {
+        const body = { ...base, fromId: d.fromId, toId: d.toId }
+        if (d.id) await api(`/api/transfers/${d.id}`, { method: 'PATCH', body, token })
+        else await api('/api/transfers', { method: 'POST', body, token })
+      } else {
+        const body = {
+          ...base,
+          title: d.title,
+          category: d.category,
+          payerId: d.payerId,
+          shares: d.shares,
+        }
+        if (d.id) await api(`/api/expenses/${d.id}`, { method: 'PATCH', body, token })
+        else await api('/api/expenses', { method: 'POST', body, token })
+      }
       setEditing(null)
       onRefresh()
     } catch (e) {
@@ -479,11 +630,11 @@ function LedgerInner({ me, state, onRefresh, onLogout }: { me: Member; state: St
     }
   }
 
-  const remove = async (id: string) => {
-    if (!window.confirm('刪除這筆花費？')) return
+  const remove = async (kind: Draft['kind'], id: string) => {
+    if (!window.confirm(kind === 'transfer' ? '刪除這筆還款？' : '刪除這筆花費？')) return
     setBusy(true)
     try {
-      await api(`/api/expenses/${id}`, { method: 'DELETE', token })
+      await api(`/api/${kind === 'transfer' ? 'transfers' : 'expenses'}/${id}`, { method: 'DELETE', token })
       setEditing(null)
       onRefresh()
     } catch (e) {
@@ -493,16 +644,92 @@ function LedgerInner({ me, state, onRefresh, onLogout }: { me: Member; state: St
     }
   }
 
-  const canEdit = (e: Expense) => e.createdBy === me.id || me.role === 'admin'
+  /** 把某一筆建議轉帳直接記成「已經給了」。 */
+  const markPaid = async (from: string, to: string, amount: number) => {
+    if (!window.confirm(`記一筆：${names[from] ?? '？'} 已經給 ${names[to] ?? '？'} ${twd(amount)}？`)) return
+    setBusy(true)
+    setErr('')
+    try {
+      await api('/api/transfers', {
+        method: 'POST',
+        body: { date: today, fromId: from, toId: to, currency: 'TWD', amount, note: '' },
+        token,
+      })
+      setOpenKey(null)
+      onRefresh()
+    } catch (e) {
+      setErr((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const canEdit = (createdBy: string) => createdBy === me.id || me.role === 'admin'
+
+  const openExpense = (e: Expense) => {
+    if (!canEdit(e.createdBy)) {
+      setErr('這筆是別人記的，只有他或管理員可以修改')
+      return
+    }
+    setEditing({
+      kind: 'expense',
+      id: e.id,
+      date: e.date,
+      title: e.title,
+      category: e.category,
+      currency: e.currency,
+      amount: String(e.amount),
+      payerId: e.payerId,
+      shares: e.shares,
+      note: e.note,
+      fromId: '',
+      toId: '',
+    })
+  }
+
+  const openTransfer = (t: Transfer) => {
+    if (!canEdit(t.createdBy)) {
+      setErr('這筆還款是別人記的，只有他或管理員可以修改')
+      return
+    }
+    setEditing({
+      kind: 'transfer',
+      id: t.id,
+      date: t.date,
+      title: '',
+      category: '食',
+      currency: t.currency,
+      amount: String(t.amount),
+      payerId: '',
+      shares: [],
+      note: t.note,
+      fromId: t.fromId,
+      toId: t.toId,
+    })
+  }
+
+  type Row = { kind: 'expense'; e: Expense } | { kind: 'transfer'; t: Transfer }
   const byDate = useMemo(() => {
-    const map = new Map<string, Expense[]>()
+    const map = new Map<string, Row[]>()
     for (const e of state.expenses) {
       const list = map.get(e.date) ?? []
-      list.push(e)
+      list.push({ kind: 'expense', e })
       map.set(e.date, list)
     }
+    for (const t of payments) {
+      const list = map.get(t.date) ?? []
+      list.push({ kind: 'transfer', t })
+      map.set(t.date, list)
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => {
+        const at = a.kind === 'expense' ? a.e.createdAt : a.t.createdAt
+        const bt = b.kind === 'expense' ? b.e.createdAt : b.t.createdAt
+        return at - bt
+      })
+    }
     return [...map.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1))
-  }, [state.expenses])
+  }, [state.expenses, payments])
 
   return (
     <div className="lg-main">
@@ -533,43 +760,51 @@ function LedgerInner({ me, state, onRefresh, onLogout }: { me: Member; state: St
           {byDate.map(([date, list]) => (
             <section key={date} className="lg-day">
               <h4>{date}</h4>
-              {list.map((e) => (
-                <button
-                  key={e.id}
-                  type="button"
-                  className={`lg-item ${CATS.find((c) => c.key === e.category)?.cls ?? 'c-food'}`}
-                  onClick={() => {
-                    if (!canEdit(e)) {
-                      setErr('這筆是別人記的，只有他或管理員可以修改')
-                      return
-                    }
-                    setEditing({
-                      id: e.id,
-                      date: e.date,
-                      title: e.title,
-                      category: e.category,
-                      currency: e.currency,
-                      amount: String(e.amount),
-                      payerId: e.payerId,
-                      shares: e.shares,
-                      note: e.note,
-                    })
-                  }}
-                >
-                  <span className="lg-cat">{e.category}</span>
-                  <span className="lg-info">
-                    <b>{e.title}</b>
-                    <span>
-                      {names[e.payerId] ?? '？'} 付・{e.shares.length} 人分
-                      {e.createdBy !== me.id ? `・${names[e.createdBy] ?? ''} 記` : ''}
+              {list.map((row) =>
+                row.kind === 'transfer' ? (
+                  <button
+                    key={row.t.id}
+                    type="button"
+                    className="lg-item is-transfer"
+                    onClick={() => openTransfer(row.t)}
+                  >
+                    <span className="lg-cat">移轉</span>
+                    <span className="lg-info">
+                      <b>
+                        {names[row.t.fromId] ?? '？'} → {names[row.t.toId] ?? '？'}
+                      </b>
+                      <span>
+                        先給
+                        {row.t.createdBy !== me.id ? `・${names[row.t.createdBy] ?? ''} 記` : ''}
+                      </span>
                     </span>
-                  </span>
-                  <span className="lg-amt">
-                    <b>{e.currency === 'JPY' ? jpy(e.amount) : twd(e.amount)}</b>
-                    <span>{twd(e.amountTwd)}</span>
-                  </span>
-                </button>
-              ))}
+                    <span className="lg-amt">
+                      <b>{row.t.currency === 'JPY' ? jpy(row.t.amount) : twd(row.t.amount)}</b>
+                      <span>{twd(row.t.amountTwd)}</span>
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    key={row.e.id}
+                    type="button"
+                    className={`lg-item ${CATS.find((c) => c.key === row.e.category)?.cls ?? 'c-food'}`}
+                    onClick={() => openExpense(row.e)}
+                  >
+                    <span className="lg-cat">{row.e.category}</span>
+                    <span className="lg-info">
+                      <b>{row.e.title}</b>
+                      <span>
+                        {names[row.e.payerId] ?? '？'} 付・{row.e.shares.length} 人分
+                        {row.e.createdBy !== me.id ? `・${names[row.e.createdBy] ?? ''} 記` : ''}
+                      </span>
+                    </span>
+                    <span className="lg-amt">
+                      <b>{row.e.currency === 'JPY' ? jpy(row.e.amount) : twd(row.e.amount)}</b>
+                      <span>{twd(row.e.amountTwd)}</span>
+                    </span>
+                  </button>
+                ),
+              )}
             </section>
           ))}
         </div>
@@ -577,6 +812,24 @@ function LedgerInner({ me, state, onRefresh, onLogout }: { me: Member; state: St
 
       {tab === 'settle' && (
         <div className="lg-settle">
+          {payments.length > 0 && (
+            <>
+              <h3>已先給付</h3>
+              <p className="lg-modehint">這些錢已經先給了，下面的「誰該給誰」已經扣掉。</p>
+              <div className="lg-paidlist">
+                {payments.map((t) => (
+                  <button key={t.id} type="button" className="lg-paidrow" onClick={() => openTransfer(t)}>
+                    <span className="lg-pdate">{t.date.slice(5)}</span>
+                    <span className="lg-pname">
+                      {names[t.fromId] ?? '？'} → {names[t.toId] ?? '？'}
+                    </span>
+                    <b>{twd(t.amountTwd)}</b>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+
           <h3>誰該給誰</h3>
           <div className="lg-modeswitch">
             <button type="button" className={mode === 'pair' ? 'on' : ''} onClick={() => { setMode('pair'); setOpenKey(null) }}>
@@ -613,12 +866,22 @@ function LedgerInner({ me, state, onRefresh, onLogout }: { me: Member; state: St
                   <span className="lg-chev">{open ? '▾' : '▸'}</span>
                 </button>
                 {open && (
-                  <TransferDetail
-                    from={t.from}
-                    to={t.to}
-                    names={names}
-                    expenses={state.expenses}
-                  />
+                  <>
+                    <TransferDetail
+                      from={t.from}
+                      to={t.to}
+                      names={names}
+                      expenses={state.expenses}
+                      transfers={payments}
+                    />
+                    <button
+                      type="button"
+                      className="lg-paid"
+                      onClick={() => markPaid(t.from, t.to, t.amount)}
+                    >
+                      記一筆：已經給 {twd(t.amount)}
+                    </button>
+                  </>
                 )}
               </div>
             )
@@ -649,8 +912,9 @@ function LedgerInner({ me, state, onRefresh, onLogout }: { me: Member; state: St
         <AdminPanel state={state} me={me} token={token} onRefresh={onRefresh} onLogout={onLogout} />
       )}
 
-      <button type="button" className="lg-fab" aria-label="新增花費" onClick={() => setEditing({
-        date: new Date().toISOString().slice(0, 10),
+      <button type="button" className="lg-fab" aria-label="新增花費或還款" onClick={() => setEditing({
+        kind: 'expense',
+        date: today,
         title: '',
         category: '食',
         currency: 'JPY',
@@ -658,6 +922,8 @@ function LedgerInner({ me, state, onRefresh, onLogout }: { me: Member; state: St
         payerId: me.id,
         shares: state.members.filter((m) => m.active).map((m) => m.id),
         note: '',
+        fromId: me.id,
+        toId: '',
       })}>
         ＋
       </button>
@@ -669,7 +935,7 @@ function LedgerInner({ me, state, onRefresh, onLogout }: { me: Member; state: St
           me={me}
           rate={state.settings.rate}
           onSave={save}
-          onDelete={editing.id ? () => remove(editing.id!) : undefined}
+          onDelete={editing.id ? () => remove(editing.kind, editing.id!) : undefined}
           onClose={() => setEditing(null)}
         />
       )}
@@ -743,9 +1009,11 @@ function AdminPanel({
   }
 
   const exportCsv = () => {
+    const nameOf = (id: string) => state.members.find((m) => m.id === id)?.name ?? ''
     const rows = [
-      ['日期', '項目', '分類', '幣別', '原幣金額', '匯率', '台幣金額', '付款人', '分攤人數'],
+      ['類型', '日期', '項目', '分類', '幣別', '原幣金額', '匯率', '台幣金額', '付款人', '分攤人數', '備註'],
       ...state.expenses.map((e) => [
+        '花費',
         e.date,
         e.title,
         e.category,
@@ -753,8 +1021,22 @@ function AdminPanel({
         String(e.amount),
         String(e.rate),
         String(e.amountTwd),
-        state.members.find((m) => m.id === e.payerId)?.name ?? '',
+        nameOf(e.payerId),
         String(e.shares.length),
+        e.note,
+      ]),
+      ...(state.transfers ?? []).map((t) => [
+        '還款',
+        t.date,
+        `${nameOf(t.fromId)} 給 ${nameOf(t.toId)}`,
+        '移轉',
+        t.currency,
+        String(t.amount),
+        String(t.rate),
+        String(t.amountTwd),
+        nameOf(t.fromId),
+        '',
+        t.note,
       ]),
     ]
     const csv = rows.map((r) => r.map((c) => `"${c.replace(/"/g, '""')}"`).join(',')).join('\n')

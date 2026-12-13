@@ -162,6 +162,66 @@
 .lg-amt b { font-size: 15px; }
 .lg-amt span { font-size: 12px; color: var(--muted); }
 
+/* 新增時切換「花費／還款」 */
+.lg-kindswitch { display: flex; gap: 6px; margin-bottom: 14px; }
+.lg-kindswitch button {
+  flex: 1;
+  padding: 10px 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  font: inherit;
+  font-size: 14.5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.lg-kindswitch button.on {
+  background: var(--navy);
+  color: #fff;
+  border-color: var(--navy);
+  font-weight: 700;
+}
+
+/* 還款在明細列表的樣式 */
+.lg-item.is-transfer { background: #f6f4ef; }
+.lg-item.is-transfer .lg-cat { background: #9a9287; font-size: 12px; }
+
+/* 結算頁的「已先給付」清單 */
+.lg-paidlist { margin: 8px 0 18px; }
+.lg-paidrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  margin-bottom: 6px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  background: #fff;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.lg-pdate { font: 12px ui-monospace, monospace; color: var(--muted); }
+.lg-pname { flex: 1; font-size: 14px; }
+.lg-paidrow b { font-size: 14.5px; }
+
+/* 展開明細底部：把這筆記成已給 */
+.lg-paid {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+  padding: 11px;
+  border: 1px solid var(--navy);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--navy);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
 .lg-fab {
   position: fixed;
   right: 20px;

@@ -39,6 +39,24 @@ CREATE TABLE IF NOT EXISTS expense_shares (
   PRIMARY KEY (expense_id, member_id)
 );
 
+-- 還款（移轉）：旅途中先把自己的分攤額給墊款方，或先給任何一位家人
+CREATE TABLE IF NOT EXISTS transfers (
+  id TEXT PRIMARY KEY,
+  date TEXT NOT NULL,
+  from_id TEXT NOT NULL,
+  to_id TEXT NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'TWD',
+  amount REAL NOT NULL,
+  rate REAL NOT NULL DEFAULT 1,
+  amount_twd REAL NOT NULL,
+  note TEXT,
+  created_by TEXT NOT NULL,
+  updated_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -49,4 +67,5 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('startDate', '2027-01-22');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('endDate', '2027-01-29');
 
 CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses (date DESC);
+CREATE INDEX IF NOT EXISTS idx_transfers_date ON transfers (date DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_member ON sessions (member_id);

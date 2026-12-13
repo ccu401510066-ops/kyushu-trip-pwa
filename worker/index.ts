@@ -136,6 +136,38 @@ const toExpense = (r: ExpenseRow, shares: string[]) => ({
   updatedAt: r.updated_at,
 })
 
+type TransferRow = {
+  id: string
+  date: string
+  from_id: string
+  to_id: string
+  currency: string
+  amount: number
+  rate: number
+  amount_twd: number
+  note: string | null
+  created_by: string
+  updated_by: string
+  created_at: number
+  updated_at: number
+}
+
+const toTransfer = (r: TransferRow) => ({
+  id: r.id,
+  date: r.date,
+  fromId: r.from_id,
+  toId: r.to_id,
+  currency: r.currency,
+  amount: r.amount,
+  rate: r.rate,
+  amountTwd: r.amount_twd,
+  note: r.note ?? '',
+  createdBy: r.created_by,
+  updatedBy: r.updated_by,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+})
+
 async function loadState(env: Env, me: Member) {
   const members = await env.DB.prepare(
     'SELECT id, name, role, active FROM members ORDER BY created_at',
@@ -151,6 +183,9 @@ async function loadState(env: Env, me: Member) {
     key: string
     value: string
   }>()
+  const transfers = await env.DB.prepare(
+    'SELECT * FROM transfers WHERE deleted = 0 ORDER BY date DESC, created_at DESC',
+  ).all<TransferRow>()
 
   const byExpense = new Map<string, string[]>()
   for (const s of shares.results ?? []) {
@@ -166,6 +201,7 @@ async function loadState(env: Env, me: Member) {
     me,
     members: members.results ?? [],
     expenses: (expenses.results ?? []).map((r) => toExpense(r, byExpense.get(r.id) ?? [])),
+    transfers: (transfers.results ?? []).map(toTransfer),
     settings: {
       rate: Number(settingMap.rate ?? '0.21'),
       startDate: settingMap.startDate ?? '2027-01-22',
@@ -182,6 +218,15 @@ type ExpenseBody = {
   amount?: number
   payerId?: string
   shares?: string[]
+  note?: string
+}
+
+type TransferBody = {
+  date?: string
+  fromId?: string
+  toId?: string
+  currency?: 'JPY' | 'TWD'
+  amount?: number
   note?: string
 }
 
@@ -364,6 +409,90 @@ export default {
         }
       }
 
+      // 還款：誰把錢先給了誰（不列入花費統計，只用來調整結算）
+      if (path === '/api/transfers' && req.method === 'POST') {
+        const b = (await req.json()) as TransferBody
+        const amount = Number(b.amount)
+        if (!b.fromId || !b.toId) return fail('請選誰給誰', origin)
+        if (b.fromId === b.toId) return fail('給的人和收的人不能是同一個', origin)
+        if (!Number.isFinite(amount) || amount <= 0) return fail('金額要大於 0', origin)
+        const currency = b.currency === 'TWD' ? 'TWD' : 'JPY'
+        const rate = currency === 'JPY' ? await readRate(env) : 1
+        const id = crypto.randomUUID()
+        const now = Date.now()
+        await env.DB.prepare(
+          `INSERT INTO transfers
+            (id, date, from_id, to_id, currency, amount, rate, amount_twd, note,
+             created_by, updated_by, created_at, updated_at, deleted)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
+        )
+          .bind(
+            id,
+            b.date ?? new Date().toISOString().slice(0, 10),
+            b.fromId,
+            b.toId,
+            currency,
+            amount,
+            rate,
+            Math.round(amount * rate),
+            b.note ?? '',
+            me.id,
+            me.id,
+            now,
+            now,
+          )
+          .run()
+        return json(await loadState(env, me), origin)
+      }
+
+      const transferMatch = path.match(/^\/api\/transfers\/([\w-]+)$/)
+      if (transferMatch) {
+        const id = transferMatch[1]
+        const row = await env.DB.prepare('SELECT * FROM transfers WHERE id = ? AND deleted = 0')
+          .bind(id)
+          .first<TransferRow>()
+        if (!row) return fail('找不到這筆還款', origin, 404)
+        if (row.created_by !== me.id && me.role !== 'admin')
+          return fail('只有記這筆還款的人或管理員可以修改', origin, 403)
+
+        if (req.method === 'DELETE') {
+          await env.DB.prepare('UPDATE transfers SET deleted = 1, updated_at = ? WHERE id = ?')
+            .bind(Date.now(), id)
+            .run()
+          return json(await loadState(env, me), origin)
+        }
+
+        if (req.method === 'PATCH') {
+          const b = (await req.json()) as TransferBody
+          const fromId = b.fromId ?? row.from_id
+          const toId = b.toId ?? row.to_id
+          const amount = b.amount !== undefined ? Number(b.amount) : row.amount
+          if (fromId === toId) return fail('給的人和收的人不能是同一個', origin)
+          if (!Number.isFinite(amount) || amount <= 0) return fail('金額要大於 0', origin)
+          const currency = b.currency === 'TWD' ? 'TWD' : b.currency === 'JPY' ? 'JPY' : row.currency
+          const rate = currency === 'JPY' ? await readRate(env) : 1
+          await env.DB.prepare(
+            `UPDATE transfers SET date=?, from_id=?, to_id=?, currency=?, amount=?, rate=?,
+               amount_twd=?, note=?, updated_by=?, updated_at=? WHERE id=?`,
+          )
+            .bind(
+              b.date ?? row.date,
+              fromId,
+              toId,
+              currency,
+              amount,
+              rate,
+              Math.round(amount * rate),
+              b.note ?? row.note ?? '',
+              me.id,
+              Date.now(),
+              id,
+            )
+            .run()
+          return json(await loadState(env, me), origin)
+        }
+      }
+
       if (path === '/api/members' && req.method === 'POST') {
         if (me.role !== 'admin') return fail('只有管理員可以新增成員', origin, 403)
         const b = (await req.json()) as { name?: string; pin?: string; role?: string }
@@ -417,6 +546,11 @@ export default {
         // 既有日圓帳目一起用新匯率重算
         await env.DB.prepare(
           "UPDATE expenses SET rate = ?, amount_twd = ROUND(amount * ?) WHERE currency = 'JPY' AND deleted = 0",
+        )
+          .bind(rate, rate)
+          .run()
+        await env.DB.prepare(
+          "UPDATE transfers SET rate = ?, amount_twd = ROUND(amount * ?) WHERE currency = 'JPY' AND deleted = 0",
         )
           .bind(rate, rate)
           .run()

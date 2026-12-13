@@ -423,7 +423,7 @@ export default {
         await env.DB.prepare(
           `INSERT INTO trip_transfers
             (id, date, from_id, to_id, currency, amount, rate, amount_twd, note,
-             created_by, updated_by, created_at, updated_at, deleted)
+             created_by, updated_by, created_at, updated_at, is_deleted)
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
         )
           .bind(

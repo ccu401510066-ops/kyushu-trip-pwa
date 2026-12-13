@@ -4,5 +4,5 @@ compatibility_date = "2025-01-01"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "kyushu-ledger"
-database_id = "a5f692a4-432d-4810-8324-1fc3fad47385"
+database_name = "kyushu-ledger-v2"
+database_id = "8f031f0e-e322-458f-b505-ed95df7906d1"

@@ -184,7 +184,7 @@ async function loadState(env: Env, me: Member) {
     value: string
   }>()
   const transfers = await env.DB.prepare(
-    'SELECT * FROM transfers WHERE deleted = 0 ORDER BY date DESC, created_at DESC',
+    'SELECT * FROM trip_transfers WHERE is_deleted = 0 ORDER BY date DESC, created_at DESC',
   ).all<TransferRow>()
 
   const byExpense = new Map<string, string[]>()
@@ -421,7 +421,7 @@ export default {
         const id = crypto.randomUUID()
         const now = Date.now()
         await env.DB.prepare(
-          `INSERT INTO transfers
+          `INSERT INTO trip_transfers
             (id, date, from_id, to_id, currency, amount, rate, amount_twd, note,
              created_by, updated_by, created_at, updated_at, deleted)
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
@@ -448,7 +448,7 @@ export default {
       const transferMatch = path.match(/^\/api\/transfers\/([\w-]+)$/)
       if (transferMatch) {
         const id = transferMatch[1]
-        const row = await env.DB.prepare('SELECT * FROM transfers WHERE id = ? AND deleted = 0')
+        const row = await env.DB.prepare('SELECT * FROM trip_transfers WHERE id = ? AND is_deleted = 0')
           .bind(id)
           .first<TransferRow>()
         if (!row) return fail('找不到這筆還款', origin, 404)
@@ -456,7 +456,7 @@ export default {
           return fail('只有記這筆還款的人或管理員可以修改', origin, 403)
 
         if (req.method === 'DELETE') {
-          await env.DB.prepare('UPDATE transfers SET deleted = 1, updated_at = ? WHERE id = ?')
+          await env.DB.prepare('UPDATE trip_transfers SET is_deleted = 1, updated_at = ? WHERE id = ?')
             .bind(Date.now(), id)
             .run()
           return json(await loadState(env, me), origin)
@@ -472,7 +472,7 @@ export default {
           const currency = b.currency === 'TWD' ? 'TWD' : b.currency === 'JPY' ? 'JPY' : row.currency
           const rate = currency === 'JPY' ? await readRate(env) : 1
           await env.DB.prepare(
-            `UPDATE transfers SET date=?, from_id=?, to_id=?, currency=?, amount=?, rate=?,
+            `UPDATE trip_transfers SET date=?, from_id=?, to_id=?, currency=?, amount=?, rate=?,
                amount_twd=?, note=?, updated_by=?, updated_at=? WHERE id=?`,
           )
             .bind(
@@ -550,7 +550,7 @@ export default {
           .bind(rate, rate)
           .run()
         await env.DB.prepare(
-          "UPDATE transfers SET rate = ?, amount_twd = ROUND(amount * ?) WHERE currency = 'JPY' AND deleted = 0",
+          "UPDATE trip_transfers SET rate = ?, amount_twd = ROUND(amount * ?) WHERE currency = 'JPY' AND is_deleted = 0",
         )
           .bind(rate, rate)
           .run()
